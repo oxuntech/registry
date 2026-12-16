@@ -1,16 +1,21 @@
 [
   {
+    "actions": 4,
+    "files": [
+      {
+        "name": "plugin.toml",
+        "sha256": "ffcb8be50838f298c4af155bcdb0ddad8594f936270a4a050235b6c7dd4ce502",
+        "size": 908
+      },
+      {
+        "name": "canvas.wasm",
+        "sha256": "a34c8e01169535bfcdaf7818f4bc92eca96c816ebfd389bb88e725ca4fa7c4c6",
+        "size": 156375
+      }
+    ],
     "name": "canvas",
-    "version": "0.1.0",
     "summary": "Vector canvas: select, restyle and export shapes",
     "surface": "wasm",
-    "actions": 4
-  },
-  {
-    "name": "git-review",
-    "version": "0.1.0",
-    "summary": "Read diffs and pull requests as compact hunks",
-    "surface": "none",
-    "actions": 6
+    "version": "0.1.0"
   }
 ]

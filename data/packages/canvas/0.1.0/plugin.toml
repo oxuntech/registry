@@ -1,0 +1,40 @@
+# Example manifest: a vector canvas the agent can drive without screenshots.
+
+[plugin]
+name = "canvas"
+version = "0.1.0"
+summary = "Vector canvas: select, restyle and export shapes"
+
+[surface]
+kind = "wasm"
+entry = "canvas.wasm"
+
+[permissions]
+files = "write"
+gpu = true
+shell = false
+
+[[agent.actions]]
+name = "canvas.select"
+summary = "Find objects by name and return their ids"
+returns = "ids"
+params = { query = "string" }
+
+[[agent.actions]]
+name = "canvas.set"
+summary = "Change one property of an object"
+returns = "diff"
+params = { id = "id", property = "string", value = "string" }
+
+[[agent.actions]]
+name = "canvas.tree"
+summary = "List the children of an object, one level deep"
+returns = "tree"
+params = { id = "id" }
+
+[[agent.actions]]
+name = "canvas.export"
+summary = "Write the drawing to a file in the workspace"
+returns = "path"
+params = { format = "string", path = "string" }
+confirm = true

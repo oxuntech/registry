@@ -13,11 +13,26 @@ import (
 
 func sample(t *testing.T) *Catalog {
 	t.Helper()
-	c, err := Load("../../data/plugins.json")
+	c, err := New([]Plugin{
+		{Name: "git-review", Version: "0.1.0", Summary: "Read diffs and pull requests as compact hunks", Surface: "none", Actions: 6},
+		{Name: "canvas", Version: "0.1.0", Summary: "Vector canvas: select, restyle and export shapes", Surface: "wasm", Actions: 4},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return c
+}
+
+// The catalog that is published must load, and its files must be the ones
+// it lists.
+func TestPublishedData(t *testing.T) {
+	c, err := Load("../../data/plugins.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Export("../../data/packages", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func get(t *testing.T, c *Catalog, method, path string) (int, map[string]any) {
@@ -66,6 +81,10 @@ func TestHandler(t *testing.T) {
 
 	if code, body := get(t, c, "GET", "/v1/plugins/git-review"); code != 200 || body["actions"] != float64(6) {
 		t.Fatalf("get: %d %v", code, body)
+	}
+	code, body = get(t, c, "GET", "/v1/index.json")
+	if plugins, _ := body["plugins"].([]any); code != 200 || len(plugins) != 2 {
+		t.Fatalf("index: %d %v", code, body)
 	}
 	if code, body := get(t, c, "GET", "/v1/plugins/missing"); code != 404 || body["error"] == nil {
 		t.Fatalf("missing: %d %v", code, body)
@@ -144,5 +163,50 @@ func TestFiles(t *testing.T) {
 	}
 	if code, _ := fetch("", "/v1/plugins/demo/files/demo.wasm"); code != 404 {
 		t.Errorf("without a packages folder nothing is served, got %d", code)
+	}
+}
+
+func TestExport(t *testing.T) {
+	packages := t.TempDir()
+	content := []byte("plugin bytes")
+	sum := sha256.Sum256(content)
+	dir := filepath.Join(packages, "demo", "1.0.0")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "demo.wasm"), content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	listed := File{Name: "demo.wasm", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(content))}
+	c, err := New([]Plugin{{Name: "demo", Version: "1.0.0", Summary: "s", Surface: "wasm", Files: []File{listed}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out := t.TempDir()
+	if err := c.Export(packages, out); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(out, "v1", "plugins", "demo", "files", "demo.wasm"))
+	if err != nil || string(got) != string(content) {
+		t.Fatalf("exported file: %q, %v", got, err)
+	}
+	index, err := os.ReadFile(filepath.Join(out, "v1", "index.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer struct {
+		Plugins []Plugin `json:"plugins"`
+	}
+	if err := json.Unmarshal(index, &answer); err != nil || len(answer.Plugins) != 1 || answer.Plugins[0].Files[0] != listed {
+		t.Fatalf("index: %s, %v", index, err)
+	}
+
+	// A file that no longer matches the catalog is not published.
+	if err := os.WriteFile(filepath.Join(dir, "demo.wasm"), []byte("other bytes!"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Export(packages, t.TempDir()); err == nil {
+		t.Error("changed file: expected an error")
 	}
 }

@@ -19,11 +19,19 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:8080", "address to listen on")
 	data := flag.String("data", "data/plugins.json", "catalog file")
 	packages := flag.String("packages", "data/packages", "folder with plugin files: <name>/<version>/<file>")
+	export := flag.String("export", "", "write the catalog as plain files into this folder and exit")
 	flag.Parse()
 
 	c, err := catalog.Load(*data)
 	if err != nil {
 		log.Fatalf("load catalog: %v", err)
+	}
+	if *export != "" {
+		if err := c.Export(*packages, *export); err != nil {
+			log.Fatalf("export: %v", err)
+		}
+		log.Printf("wrote %d plugins to %s", len(c.Search("")), *export)
+		return
 	}
 
 	srv := &http.Server{

@@ -2,8 +2,11 @@
 package catalog
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -119,6 +122,7 @@ func (c *Catalog) Get(name string) (Plugin, bool) {
 // Handler serves the catalog:
 //
 //	GET /healthz
+//	GET /v1/index.json
 //	GET /v1/plugins?q=<text>
 //	GET /v1/plugins/{name}
 //	GET /v1/plugins/{name}/files/{file}
@@ -145,6 +149,9 @@ func (c *Catalog) Handler(packages string) http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+	mux.HandleFunc("GET /v1/index.json", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"plugins": c.Search("")})
+	})
 	mux.HandleFunc("GET /v1/plugins", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"plugins": c.Search(r.URL.Query().Get("q"))})
 	})
@@ -157,6 +164,62 @@ func (c *Catalog) Handler(packages string) http.Handler {
 		writeJSON(w, http.StatusOK, p)
 	})
 	return mux
+}
+
+// Export writes the catalog as plain files, for a host that only serves
+// files:
+//
+//	<dir>/v1/index.json
+//	<dir>/v1/plugins/<name>/files/<file>
+//
+// These are the paths the app asks for, so the folder can be published as
+// it is. Every listed file is checked against its size and digest first.
+func (c *Catalog) Export(packages, dir string) error {
+	root := filepath.Join(dir, "v1")
+	for _, p := range c.plugins {
+		for _, f := range p.Files {
+			from := filepath.Join(packages, p.Name, p.Version, f.Name)
+			to := filepath.Join(root, "plugins", p.Name, "files", f.Name)
+			if err := copyChecked(from, to, f); err != nil {
+				return fmt.Errorf("plugin %q: %w", p.Name, err)
+			}
+		}
+	}
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return err
+	}
+	index, err := json.MarshalIndent(map[string]any{"plugins": c.Search("")}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(root, "index.json"), append(index, '\n'), 0o644)
+}
+
+func copyChecked(from, to string, listed File) error {
+	in, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+		return err
+	}
+	out, err := os.Create(to)
+	if err != nil {
+		return err
+	}
+	digest := sha256.New()
+	size, err := io.Copy(io.MultiWriter(out, digest), in)
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if size != listed.Size || hex.EncodeToString(digest.Sum(nil)) != listed.SHA256 {
+		return fmt.Errorf("file %q does not match the size and digest the catalog lists", listed.Name)
+	}
+	return nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
