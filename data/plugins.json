@@ -1,0 +1,16 @@
+[
+  {
+    "name": "canvas",
+    "version": "0.1.0",
+    "summary": "Vector canvas: select, restyle and export shapes",
+    "surface": "wasm",
+    "actions": 4
+  },
+  {
+    "name": "git-review",
+    "version": "0.1.0",
+    "summary": "Read diffs and pull requests as compact hunks",
+    "surface": "none",
+    "actions": 6
+  }
+]

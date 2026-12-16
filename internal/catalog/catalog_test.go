@@ -1,0 +1,148 @@
+package catalog
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func sample(t *testing.T) *Catalog {
+	t.Helper()
+	c, err := Load("../../data/plugins.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func get(t *testing.T, c *Catalog, method, path string) (int, map[string]any) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	c.Handler("").ServeHTTP(rec, httptest.NewRequest(method, path, nil))
+	body := map[string]any{}
+	if rec.Body.Len() > 0 && rec.Header().Get("Content-Type") == "application/json" {
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("%s %s: body is not JSON: %v", method, path, err)
+		}
+	}
+	return rec.Code, body
+}
+
+func TestSearch(t *testing.T) {
+	c := sample(t)
+	if got := c.Search(""); len(got) != 2 || got[0].Name != "canvas" {
+		t.Fatalf("empty query: %+v", got)
+	}
+	if got := c.Search("  DIFFS "); len(got) != 1 || got[0].Name != "git-review" {
+		t.Fatalf("summary match, case and spaces ignored: %+v", got)
+	}
+	if got := c.Search("nothing"); got == nil || len(got) != 0 {
+		t.Fatalf("no match must be an empty list, got %#v", got)
+	}
+}
+
+func TestHandler(t *testing.T) {
+	c := sample(t)
+
+	if code, body := get(t, c, "GET", "/healthz"); code != 200 || body["status"] != "ok" {
+		t.Fatalf("healthz: %d %v", code, body)
+	}
+
+	code, body := get(t, c, "GET", "/v1/plugins?q=canvas")
+	plugins, _ := body["plugins"].([]any)
+	if code != 200 || len(plugins) != 1 {
+		t.Fatalf("list: %d %v", code, body)
+	}
+
+	code, body = get(t, c, "GET", "/v1/plugins?q=nothing")
+	if plugins, ok := body["plugins"].([]any); code != 200 || !ok || len(plugins) != 0 {
+		t.Fatalf("no match must be an empty JSON array: %d %v", code, body)
+	}
+
+	if code, body := get(t, c, "GET", "/v1/plugins/git-review"); code != 200 || body["actions"] != float64(6) {
+		t.Fatalf("get: %d %v", code, body)
+	}
+	if code, body := get(t, c, "GET", "/v1/plugins/missing"); code != 404 || body["error"] == nil {
+		t.Fatalf("missing: %d %v", code, body)
+	}
+	if code, _ := get(t, c, "POST", "/v1/plugins"); code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST must be rejected, got %d", code)
+	}
+}
+
+func TestNewRejectsBadData(t *testing.T) {
+	ok := Plugin{Name: "a", Version: "0.1.0", Summary: "s", Surface: "none"}
+	digest := hex.EncodeToString(make([]byte, sha256.Size))
+	cases := map[string][]Plugin{
+		"bad name":    {{Name: "Bad Name", Surface: "none"}},
+		"duplicate":   {ok, ok},
+		"bad surface": {{Name: "a", Version: "0.1.0", Surface: "native"}},
+		"bad version": {{Name: "a", Version: "../1", Surface: "none"}},
+		"file in a folder": {{Name: "a", Version: "0.1.0", Surface: "none",
+			Files: []File{{Name: "../x", SHA256: digest, Size: 1}}}},
+		"hidden file": {{Name: "a", Version: "0.1.0", Surface: "none",
+			Files: []File{{Name: ".env", SHA256: digest, Size: 1}}}},
+		"file without digest": {{Name: "a", Version: "0.1.0", Surface: "none",
+			Files: []File{{Name: "x", SHA256: "abc", Size: 1}}}},
+		"file listed twice": {{Name: "a", Version: "0.1.0", Surface: "none",
+			Files: []File{{Name: "x", SHA256: digest, Size: 1}, {Name: "x", SHA256: digest, Size: 1}}}},
+	}
+	for name, plugins := range cases {
+		if _, err := New(plugins); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+	if _, err := Load("no-such-file.json"); err == nil {
+		t.Error("missing file: expected an error")
+	}
+}
+
+func TestFiles(t *testing.T) {
+	packages := t.TempDir()
+	content := []byte("plugin bytes")
+	sum := sha256.Sum256(content)
+	dir := filepath.Join(packages, "demo", "1.0.0")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// One file the catalog lists, and one it does not.
+	for _, name := range []string{"demo.wasm", "secret.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := New([]Plugin{{
+		Name: "demo", Version: "1.0.0", Summary: "s", Surface: "wasm",
+		Files: []File{{Name: "demo.wasm", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(content))}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fetch := func(packages, path string) (int, string) {
+		rec := httptest.NewRecorder()
+		c.Handler(packages).ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		return rec.Code, rec.Body.String()
+	}
+
+	if code, body := fetch(packages, "/v1/plugins/demo/files/demo.wasm"); code != 200 || body != string(content) {
+		t.Fatalf("listed file: %d %q", code, body)
+	}
+	for _, path := range []string{
+		"/v1/plugins/demo/files/secret.txt",
+		"/v1/plugins/demo/files/missing.wasm",
+		"/v1/plugins/other/files/demo.wasm",
+	} {
+		if code, _ := fetch(packages, path); code != 404 {
+			t.Errorf("%s: got %d, want 404", path, code)
+		}
+	}
+	if code, _ := fetch("", "/v1/plugins/demo/files/demo.wasm"); code != 404 {
+		t.Errorf("without a packages folder nothing is served, got %d", code)
+	}
+}
