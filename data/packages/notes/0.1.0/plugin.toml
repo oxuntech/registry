@@ -1,0 +1,41 @@
+# Example manifest: a plugin whose view is a web page.
+#
+# The page is `index.html`; the module answers the actions, for the agent
+# and for the page alike. Both see the same notes.
+
+[plugin]
+name = "notes"
+version = "0.1.0"
+summary = "Short notes an agent and you keep together"
+
+[surface]
+kind = "web"
+entry = "index.html"
+module = "notes.wasm"
+
+[permissions]
+# Notes are kept in `notes.json` of the workspace folder.
+files = "write"
+
+[[agent.actions]]
+name = "notes.list"
+summary = "List the notes: id, text and whether each is done"
+returns = "notes"
+
+[[agent.actions]]
+name = "notes.add"
+summary = "Add a note"
+returns = "id"
+params = { text = "string" }
+
+[[agent.actions]]
+name = "notes.done"
+summary = "Mark a note as done, or not done"
+returns = "ok"
+params = { id = "id", done = "bool" }
+
+[[agent.actions]]
+name = "notes.clear"
+summary = "Remove the notes that are done"
+returns = "count"
+confirm = true

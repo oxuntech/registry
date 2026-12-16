@@ -4,18 +4,42 @@
     "files": [
       {
         "name": "plugin.toml",
-        "sha256": "ffcb8be50838f298c4af155bcdb0ddad8594f936270a4a050235b6c7dd4ce502",
-        "size": 908
+        "sha256": "fba16825b2cb2df3743888597e07f3faebf56ebdde6baa42be6c7f29a207c973",
+        "size": 989
       },
       {
         "name": "canvas.wasm",
-        "sha256": "a34c8e01169535bfcdaf7818f4bc92eca96c816ebfd389bb88e725ca4fa7c4c6",
-        "size": 156375
+        "sha256": "fa21ee8b21baa55aaf3a8799bb963c399ec24b2e9367f2ca78aa4270b5385428",
+        "size": 173951
       }
     ],
     "name": "canvas",
     "summary": "Vector canvas: select, restyle and export shapes",
     "surface": "wasm",
+    "version": "0.1.0"
+  },
+  {
+    "actions": 4,
+    "files": [
+      {
+        "name": "plugin.toml",
+        "sha256": "1ed4cd4341a7f67bf924e4094d61d1a7cb78c9338c2e82bf30aee9b0817197de",
+        "size": 913
+      },
+      {
+        "name": "index.html",
+        "sha256": "1151c05b0ccaef33493e082221739132c468717ff37bd47a0c79068dd4dcd180",
+        "size": 2834
+      },
+      {
+        "name": "notes.wasm",
+        "sha256": "9427097e4fb2ce315fab8eaee6f4805c3df4b919e090162e6409817c97b9633d",
+        "size": 104428
+      }
+    ],
+    "name": "notes",
+    "summary": "Short notes an agent and you keep together",
+    "surface": "web",
     "version": "0.1.0"
   }
 ]

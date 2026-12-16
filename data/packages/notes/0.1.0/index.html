@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Notes</title>
+<style>
+  :root { color-scheme: dark; }
+  body {
+    margin: 0; padding: 20px 22px;
+    background: #0d0f16; color: #e6e8ef;
+    font: 13px/1.5 -apple-system, "Segoe UI", Inter, sans-serif;
+  }
+  h1 { font-size: 15px; font-weight: 600; margin: 0 0 12px; }
+  form { display: flex; gap: 8px; margin-bottom: 14px; }
+  input[type=text] {
+    flex: 1; padding: 7px 10px; border-radius: 7px;
+    border: 1px solid #262a3a; background: #141722; color: inherit; font: inherit;
+  }
+  button {
+    padding: 7px 12px; border-radius: 7px; border: 0;
+    background: #4f5dff; color: #fff; font: inherit; font-weight: 500; cursor: pointer;
+  }
+  button.quiet { background: #141722; border: 1px solid #262a3a; color: #e6e8ef; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { display: flex; gap: 10px; align-items: baseline; padding: 6px 0; border-bottom: 1px solid #1b1e2b; }
+  li.done span { color: #7c8196; text-decoration: line-through; }
+  p { color: #7c8196; }
+  #said { color: #ff8a8a; min-height: 1.5em; }
+</style>
+<h1>Notes</h1>
+<form id="add">
+  <input id="text" type="text" placeholder="A note; Enter adds it" autocomplete="off">
+  <button>Add</button>
+  <button class="quiet" type="button" id="again">Refresh</button>
+</form>
+<ul id="notes"></ul>
+<p id="none" hidden>No notes yet. An agent can add one with <code>notes.add</code>.</p>
+<p id="said"></p>
+<script>
+  // `oxun.call(action, params)` asks this plugin's module and gives a promise.
+  const list = document.getElementById('notes');
+  const said = document.getElementById('said');
+  const ask = (action, params) => oxun.call(action, params).catch((e) => {
+    said.textContent = e.message;
+    throw e;
+  });
+
+  async function show() {
+    const notes = await ask('notes.list');
+    list.replaceChildren(...notes.map((note) => {
+      const row = document.createElement('li');
+      row.className = note.done ? 'done' : '';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = note.done;
+      box.onchange = () => ask('notes.done', { id: note.id, done: box.checked }).then(show);
+      const text = document.createElement('span');
+      text.textContent = note.text;
+      row.append(box, text);
+      return row;
+    }));
+    document.getElementById('none').hidden = notes.length > 0;
+    said.textContent = '';
+  }
+
+  document.getElementById('add').onsubmit = (event) => {
+    event.preventDefault();
+    const field = document.getElementById('text');
+    ask('notes.add', { text: field.value }).then(() => { field.value = ''; return show(); });
+  };
+  document.getElementById('again').onclick = show;
+  // An agent may have added a note since the page was last looked at.
+  window.addEventListener('focus', show);
+  show();
+</script>
+</html>

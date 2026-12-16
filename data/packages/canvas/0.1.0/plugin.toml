@@ -8,6 +8,8 @@ summary = "Vector canvas: select, restyle and export shapes"
 [surface]
 kind = "wasm"
 entry = "canvas.wasm"
+# The plugin describes a view of itself; the app draws it in a pane.
+view = true
 
 [permissions]
 files = "write"
