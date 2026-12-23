@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Plugin is the marketplace entry for one plugin version.
@@ -223,6 +224,13 @@ func copyChecked(from, to string, listed File) error {
 	return nil
 }
 
+const (
+	// fileMinRate is the slowest download, in bytes per second, that a file
+	// response waits for: 64 MB, the most a plugin may hold, in about 17 min.
+	fileMinRate    = 64 << 10
+	fileWriteGrace = 10 * time.Second
+)
+
 // serveFile sends one plugin file as it is. http.ServeFile is not used: it
 // redirects any path ending in /index.html to its folder.
 func serveFile(w http.ResponseWriter, r *http.Request, path string) {
@@ -241,6 +249,10 @@ func serveFile(w http.ResponseWriter, r *http.Request, path string) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "file cannot be read"})
 		return
 	}
+	// The server's WriteTimeout is sized for JSON answers; a file gets time
+	// by its size, so a slow link is not cut while a stalled one still is.
+	deadline := time.Now().Add(fileWriteGrace + time.Duration(info.Size()/fileMinRate)*time.Second)
+	_ = http.NewResponseController(w).SetWriteDeadline(deadline)
 	w.Header().Set("Content-Type", "application/octet-stream")
 	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
 }

@@ -1,14 +1,17 @@
 package catalog
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func sample(t *testing.T) *Catalog {
@@ -239,5 +242,58 @@ func TestExport(t *testing.T) {
 	}
 	if err := c.Export(packages, t.TempDir()); err == nil {
 		t.Error("changed file: expected an error")
+	}
+}
+
+// The server's WriteTimeout is sized for JSON answers. A file can take much
+// longer to download on a slow link, and that must not cut it.
+func TestFilesOutlastWriteTimeout(t *testing.T) {
+	packages := t.TempDir()
+	content := make([]byte, 8<<20)
+	for i := range content {
+		content[i] = byte(i)
+	}
+	sum := sha256.Sum256(content)
+	dir := filepath.Join(packages, "big", "1.0.0")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "big.wasm"), content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := New([]Plugin{{
+		Name: "big", Version: "1.0.0", Summary: "s", Surface: "wasm",
+		Files: []File{{Name: "big.wasm", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(content))}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(c.Handler(packages))
+	srv.Config.ReadTimeout = 200 * time.Millisecond
+	srv.Config.WriteTimeout = 200 * time.Millisecond
+	srv.Start()
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/v1/plugins/big/files/big.wasm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	// About 64 KiB every 10 ms: the download takes well over a second.
+	var got []byte
+	chunk := make([]byte, 64<<10)
+	for {
+		n, err := resp.Body.Read(chunk)
+		got = append(got, chunk[:n]...)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("after %d of %d bytes: %v", len(got), len(content), err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !bytes.Equal(got, content) {
+		t.Fatalf("got %d bytes, want %d", len(got), len(content))
 	}
 }
