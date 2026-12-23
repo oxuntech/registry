@@ -5,14 +5,17 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Plugin is the marketplace entry for one plugin version.
@@ -143,8 +146,7 @@ func (c *Catalog) Handler(packages string) http.Handler {
 		}
 		// Every part of the path was checked against a strict pattern when
 		// the catalog was built, so it cannot point outside the folder.
-		w.Header().Set("Content-Type", "application/octet-stream")
-		http.ServeFile(w, r, filepath.Join(packages, p.Name, p.Version, r.PathValue("file")))
+		serveFile(w, r, filepath.Join(packages, p.Name, p.Version, r.PathValue("file")))
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -220,6 +222,39 @@ func copyChecked(from, to string, listed File) error {
 		return fmt.Errorf("file %q does not match the size and digest the catalog lists", listed.Name)
 	}
 	return nil
+}
+
+const (
+	// fileMinRate is the slowest download, in bytes per second, that a file
+	// response waits for: 64 MB, the most a plugin may hold, in about 17 min.
+	fileMinRate    = 64 << 10
+	fileWriteGrace = 10 * time.Second
+)
+
+// serveFile sends one plugin file as it is. http.ServeFile is not used: it
+// redirects any path ending in /index.html to its folder.
+func serveFile(w http.ResponseWriter, r *http.Request, path string) {
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "file not found"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "file cannot be read"})
+		return
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "file cannot be read"})
+		return
+	}
+	// The server's WriteTimeout is sized for JSON answers; a file gets time
+	// by its size, so a slow link is not cut while a stalled one still is.
+	deadline := time.Now().Add(fileWriteGrace + time.Duration(info.Size()/fileMinRate)*time.Second)
+	_ = http.NewResponseController(w).SetWriteDeadline(deadline)
+	w.Header().Set("Content-Type", "application/octet-stream")
+	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
