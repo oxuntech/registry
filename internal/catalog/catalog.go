@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -143,8 +145,7 @@ func (c *Catalog) Handler(packages string) http.Handler {
 		}
 		// Every part of the path was checked against a strict pattern when
 		// the catalog was built, so it cannot point outside the folder.
-		w.Header().Set("Content-Type", "application/octet-stream")
-		http.ServeFile(w, r, filepath.Join(packages, p.Name, p.Version, r.PathValue("file")))
+		serveFile(w, r, filepath.Join(packages, p.Name, p.Version, r.PathValue("file")))
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -220,6 +221,28 @@ func copyChecked(from, to string, listed File) error {
 		return fmt.Errorf("file %q does not match the size and digest the catalog lists", listed.Name)
 	}
 	return nil
+}
+
+// serveFile sends one plugin file as it is. http.ServeFile is not used: it
+// redirects any path ending in /index.html to its folder.
+func serveFile(w http.ResponseWriter, r *http.Request, path string) {
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "file not found"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "file cannot be read"})
+		return
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "file cannot be read"})
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

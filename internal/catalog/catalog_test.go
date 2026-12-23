@@ -166,6 +166,37 @@ func TestFiles(t *testing.T) {
 	}
 }
 
+// A web plugin ships index.html; it must be served as is, not redirected to
+// its folder.
+func TestFilesIndexHTML(t *testing.T) {
+	packages := t.TempDir()
+	content := []byte("<!doctype html><title>notes</title>")
+	sum := sha256.Sum256(content)
+	dir := filepath.Join(packages, "notes", "0.1.0")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := New([]Plugin{{
+		Name: "notes", Version: "0.1.0", Summary: "s", Surface: "web",
+		Files: []File{{Name: "index.html", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(content))}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	c.Handler(packages).ServeHTTP(rec, httptest.NewRequest("GET", "/v1/plugins/notes/files/index.html", nil))
+	if rec.Code != 200 || rec.Body.String() != string(content) {
+		t.Fatalf("index.html: %d %q, Location %q", rec.Code, rec.Body.String(), rec.Header().Get("Location"))
+	}
+	if got := rec.Header().Get("Content-Type"); got != "application/octet-stream" {
+		t.Errorf("Content-Type: %q", got)
+	}
+}
+
 func TestExport(t *testing.T) {
 	packages := t.TempDir()
 	content := []byte("plugin bytes")
