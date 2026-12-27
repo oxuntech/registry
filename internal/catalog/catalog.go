@@ -1,4 +1,5 @@
-// Package catalog holds the list of published plugins and serves it over HTTP.
+// Package catalog holds the lists of published plugins, skills and MCP
+// servers and serves them over HTTP.
 package catalog
 
 import (
@@ -56,13 +57,16 @@ var (
 type Catalog struct {
 	plugins []Plugin
 	byName  map[string]Plugin
+	skills  []Skill
+	servers []Server
 }
 
 // New validates the plugins and builds a catalog.
 func New(plugins []Plugin) (*Catalog, error) {
 	c := &Catalog{byName: make(map[string]Plugin, len(plugins))}
 	for _, p := range plugins {
-		if !nameRe.MatchString(p.Name) {
+		// The files of skills lie under this name.
+		if !nameRe.MatchString(p.Name) || p.Name == "skills" {
 			return nil, fmt.Errorf("plugin name %q is not valid", p.Name)
 		}
 		if _, dup := c.byName[p.Name]; dup {
@@ -133,8 +137,10 @@ func (c *Catalog) Get(name string) (Plugin, bool) {
 //	GET /v1/plugins?q=<text>
 //	GET /v1/plugins/{name}
 //	GET /v1/plugins/{name}/files/{file}
+//	GET /v1/skills/{name}/files/{path}
 //
-// Files are read from packages/<name>/<version>/<file>. Only files the
+// Files are read from packages/<name>/<version>/<file>, those of skills from
+// packages/skills/<name>/<version>/<path>. Only files the
 // catalog lists are served; with an empty packages folder none are.
 func (c *Catalog) Handler(packages string) http.Handler {
 	mux := http.NewServeMux()
@@ -153,11 +159,19 @@ func (c *Catalog) Handler(packages string) http.Handler {
 		// link in it could, and is not followed.
 		serveFile(w, r, packages, filepath.Join(p.Name, p.Version, r.PathValue("file")))
 	})
+	mux.HandleFunc("GET /v1/skills/{name}/files/{file...}", func(w http.ResponseWriter, r *http.Request) {
+		name := c.skillFile(r.PathValue("name"), r.PathValue("file"))
+		if name == "" || packages == "" {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "file not found"})
+			return
+		}
+		serveFile(w, r, packages, name)
+	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("GET /v1/index.json", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"plugins": c.Search("")})
+		writeJSON(w, http.StatusOK, c.index())
 	})
 	mux.HandleFunc("GET /v1/plugins", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"plugins": c.Search(r.URL.Query().Get("q"))})
@@ -178,6 +192,7 @@ func (c *Catalog) Handler(packages string) http.Handler {
 //
 //	<dir>/v1/index.json
 //	<dir>/v1/plugins/<name>/files/<file>
+//	<dir>/v1/skills/<name>/files/<path>
 //
 // These are the paths the app asks for, so the folder can be published as
 // it is. Every listed file is checked against its size and digest first.
@@ -192,10 +207,18 @@ func (c *Catalog) Export(packages, dir string) error {
 			}
 		}
 	}
+	for _, s := range c.skills {
+		for _, f := range s.Files {
+			to := filepath.Join(root, "skills", s.Name, "files", filepath.FromSlash(f.Name))
+			if err := copyChecked(packages, c.skillFile(s.Name, f.Name), to, f); err != nil {
+				return fmt.Errorf("skill %q: %w", s.Name, err)
+			}
+		}
+	}
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return err
 	}
-	index, err := json.MarshalIndent(map[string]any{"plugins": c.Search("")}, "", "  ")
+	index, err := json.MarshalIndent(c.index(), "", "  ")
 	if err != nil {
 		return err
 	}

@@ -1,4 +1,5 @@
-// Command registry serves the Oxunspace plugin catalog.
+// Command registry serves the Oxunspace catalog: plugins, skills and MCP
+// servers.
 package main
 
 import (
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -19,13 +21,16 @@ import (
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8080", "address to listen on")
-	data := flag.String("data", "data/plugins.json", "catalog file")
+	data := flag.String("data", "data/plugins.json", "catalog file; skills.json and servers.json are read beside it")
 	packages := flag.String("packages", "data/packages", "folder with plugin files: <name>/<version>/<file>")
 	export := flag.String("export", "", "write the catalog as plain files into this folder and exit")
 	flag.Parse()
 
 	c, err := catalog.Load(*data)
 	if err != nil {
+		log.Fatalf("load catalog: %v", err)
+	}
+	if err := c.LoadMore(filepath.Dir(*data)); err != nil {
 		log.Fatalf("load catalog: %v", err)
 	}
 	if *export != "" {

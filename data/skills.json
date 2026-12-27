@@ -1,0 +1,16 @@
+[
+  {
+    "files": [
+      {
+        "name": "SKILL.md",
+        "sha256": "936b9908cfadd6b0623ab2a773028e5c742e3607e586de1a1053c6b9578fca5c",
+        "size": 3599
+      }
+    ],
+    "name": "mcp-server",
+    "publisher": "oxuntech",
+    "source": "https://github.com/oxuntech/registry/tree/main/skills/mcp-server",
+    "summary": "Designs, writes and reviews MCP servers that models use without mistakes and that cost few tokens. Use when asked to build an MCP server, add tools to one, or find out why a model uses a server badly.",
+    "version": "1.0.0"
+  }
+]
