@@ -43,8 +43,12 @@ type File struct {
 var (
 	nameRe    = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 	versionRe = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
-	// A file name is a plain name: no folders, no leading dot.
-	fileRe   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*$`)
+	// A file name is a plain name: no folders, no leading dot. Only small
+	// letters and no dot at the end, so that two names are never one file on
+	// macOS and Windows.
+	fileRe = regexp.MustCompile(`^[a-z0-9_]([a-z0-9._-]*[a-z0-9_-])?$`)
+	// Names Windows keeps for devices, whatever follows the dot.
+	deviceRe = regexp.MustCompile(`^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)`)
 	sha256Re = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
@@ -75,7 +79,7 @@ func New(plugins []Plugin) (*Catalog, error) {
 		}
 		seen := make(map[string]bool, len(p.Files))
 		for _, f := range p.Files {
-			if !fileRe.MatchString(f.Name) || seen[f.Name] {
+			if !fileRe.MatchString(f.Name) || deviceRe.MatchString(f.Name) || seen[f.Name] {
 				return nil, fmt.Errorf("plugin %q has a bad or repeated file name %q", p.Name, f.Name)
 			}
 			if !sha256Re.MatchString(f.SHA256) || f.Size <= 0 {
@@ -145,8 +149,9 @@ func (c *Catalog) Handler(packages string) http.Handler {
 			return
 		}
 		// Every part of the path was checked against a strict pattern when
-		// the catalog was built, so it cannot point outside the folder.
-		serveFile(w, r, filepath.Join(packages, p.Name, p.Version, r.PathValue("file")))
+		// the catalog was built, so it cannot point outside the folder; a
+		// link in it could, and is not followed.
+		serveFile(w, r, packages, filepath.Join(p.Name, p.Version, r.PathValue("file")))
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -180,9 +185,9 @@ func (c *Catalog) Export(packages, dir string) error {
 	root := filepath.Join(dir, "v1")
 	for _, p := range c.plugins {
 		for _, f := range p.Files {
-			from := filepath.Join(packages, p.Name, p.Version, f.Name)
+			from := filepath.Join(p.Name, p.Version, f.Name)
 			to := filepath.Join(root, "plugins", p.Name, "files", f.Name)
-			if err := copyChecked(from, to, f); err != nil {
+			if err := copyChecked(packages, from, to, f); err != nil {
 				return fmt.Errorf("plugin %q: %w", p.Name, err)
 			}
 		}
@@ -197,31 +202,56 @@ func (c *Catalog) Export(packages, dir string) error {
 	return os.WriteFile(filepath.Join(root, "index.json"), append(index, '\n'), 0o644)
 }
 
-func copyChecked(from, to string, listed File) error {
-	in, err := os.Open(from)
+// open opens a plain file under packages. A link anywhere on the way is
+// refused: git keeps links as they are, and one could name any file of the
+// machine this runs on.
+func open(packages, name string) (*os.File, error) {
+	path := packages
+	for _, part := range strings.Split(filepath.ToSlash(name), "/") {
+		path = filepath.Join(path, part)
+		info, err := os.Lstat(path)
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
+			return nil, fmt.Errorf("%s is a link", path)
+		}
+	}
+	root, err := os.OpenRoot(packages)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("%s is not a file", path)
+	}
+	return f, nil
+}
+
+// copyChecked writes the file only once it is known to be the listed one.
+func copyChecked(packages, from, to string, listed File) error {
+	in, err := open(packages, from)
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
+	data, err := io.ReadAll(io.LimitReader(in, listed.Size+1))
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256(data)
+	if int64(len(data)) != listed.Size || hex.EncodeToString(digest[:]) != listed.SHA256 {
+		return fmt.Errorf("file %q does not match the size and digest the catalog lists", listed.Name)
+	}
 	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
 		return err
 	}
-	out, err := os.Create(to)
-	if err != nil {
-		return err
-	}
-	digest := sha256.New()
-	size, err := io.Copy(io.MultiWriter(out, digest), in)
-	if closeErr := out.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if size != listed.Size || hex.EncodeToString(digest.Sum(nil)) != listed.SHA256 {
-		return fmt.Errorf("file %q does not match the size and digest the catalog lists", listed.Name)
-	}
-	return nil
+	return os.WriteFile(to, data, 0o644)
 }
 
 const (
@@ -233,8 +263,8 @@ const (
 
 // serveFile sends one plugin file as it is. http.ServeFile is not used: it
 // redirects any path ending in /index.html to its folder.
-func serveFile(w http.ResponseWriter, r *http.Request, path string) {
-	f, err := os.Open(path)
+func serveFile(w http.ResponseWriter, r *http.Request, packages, name string) {
+	f, err := open(packages, name)
 	if errors.Is(err, fs.ErrNotExist) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "file not found"})
 		return

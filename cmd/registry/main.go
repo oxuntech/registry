@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -37,7 +38,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           c.Handler(*packages),
+		Handler:           known(*addr, c.Handler(*packages)),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
@@ -55,6 +56,25 @@ func main() {
 	if err := run(ctx, srv, ln, 10*time.Second); err != nil {
 		log.Fatalf("serve: %v", err)
 	}
+}
+
+// known answers only requests that name this machine or the address it was
+// told to listen on. A page in a browser can point a name of its own at
+// 127.0.0.1, but the request then still carries that name.
+func known(addr string, next http.Handler) http.Handler {
+	own, _, _ := net.SplitHostPort(addr)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		host = strings.Trim(host, "[]")
+		if host != "localhost" && host != own && net.ParseIP(host) == nil {
+			http.Error(w, "unknown host", http.StatusMisdirectedRequest)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // run serves on ln until ctx is done, then shuts the server down and
